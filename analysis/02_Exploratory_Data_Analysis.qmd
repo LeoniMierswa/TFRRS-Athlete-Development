@@ -1,0 +1,289 @@
+---
+title: "02_Exploratory_Data_Analysis"
+format: html
+embed-resources: true 
+---
+
+```{r}
+library(tidyverse)
+track_clean_final <- read_csv("TFRRS - Athelte Development/data/track_clean_finalV3.csv",show_col_types = FALSE)
+
+names(track_clean_final)
+glimpse(track_clean_final)
+```
+
+```{r}
+# Metadata summary of original cleaned dataset
+track_clean_final |>
+  summarise(
+    rows = n(),
+    columns = ncol(track_clean_final),
+    athletes = n_distinct(stable_athlete_id),
+    schools = n_distinct(school_name_clean),
+    events = n_distinct(event_distance_clean),
+    first_year = min(season_year, na.rm = TRUE),
+    last_year = max(season_year, na.rm = TRUE)
+  )
+```
+
+```{r}
+track_clean_final |>
+  mutate(
+    training_group = case_when(
+      event_code_clean == "A" ~ "Sprints",
+      event_code_clean == "B" ~ "Middle Distance",
+      event_code_clean %in% c("C", "D", "H") ~ "Long Distance",
+      event_code_clean %in% c( "F") ~ "Hurdles",
+      TRUE ~ "Other"
+    )
+  ) |>
+  group_by(training_group) |>
+  summarise(
+    rows = n(),
+    athletes = n_distinct(stable_athlete_id),
+    schools = n_distinct(school_name_clean),
+    .groups = "drop"
+  )
+```
+
+# calculate improment fopr each athlete 
+
+```{r}
+track_clean_final <- track_clean_final |>
+  mutate(
+    training_group = case_when(
+      event_code_clean == "A" ~ "Sprints",
+      event_code_clean == "B" ~ "Middle Distance",
+      event_code_clean %in% c("C", "D", "H") ~ "Long Distance",
+      event_code_clean %in% c("F") ~ "Hurdles",
+      TRUE ~ "Other"
+    )
+  )
+
+track_improvement <- track_clean_final |>
+  group_by(
+    stable_athlete_id,
+    school_name_clean,
+    event_distance_clean
+  ) |>
+  arrange(
+    season_year,
+    factor(season_type, levels = c("indoor", "outdoor")),
+    .by_group = TRUE
+  ) |>
+  summarise(
+    gender = first(gender),
+    event_code = first(event_code_clean),
+    training_group = first(training_group),
+
+    first_year = first(season_year),
+    first_season = first(season_type),
+    first_time = first(season_best_seconds),
+    first_n_marks = first(n_marks),
+
+    best_time = min(season_best_seconds, na.rm = TRUE),
+    best_year = season_year[which.min(season_best_seconds)],
+
+    n_seasons = n_distinct(season_year, season_type),
+
+    .groups = "drop"
+  ) |>
+  filter(
+    n_seasons >= 2,
+    !is.na(first_time),
+    is.finite(best_time),
+    first_time > 0
+  ) |>
+  mutate(
+    improvement_pct =
+      (first_time - best_time) / first_time * 100
+  )
+
+#spinrt and hurdle filter 
+track_model_data <- track_improvement |>
+  filter(
+    !(training_group %in% c("Sprints", "Hurdles")) |
+      first_n_marks >= 2
+  )
+
+#check 
+track_model_data |>
+  summarise(
+    rows = n(),
+    columns = ncol(track_model_data),
+    athletes = n_distinct(stable_athlete_id),
+    schools = n_distinct(school_name_clean),
+    events = n_distinct(event_distance_clean),
+    event_groups = n_distinct(training_group)
+  )
+
+#ceck by event group
+track_model_data |>
+  group_by(training_group) |>
+  summarise(
+    comparisons = n(),
+    athletes = n_distinct(stable_athlete_id),
+    schools = n_distinct(school_name_clean),
+    mean_improvement = mean(improvement_pct),
+    median_improvement = median(improvement_pct),
+    .groups = "drop"
+  )
+```
+
+# test/train split 
+
+```{r}
+library(tidymodels)
+
+set.seed(6341)
+
+# Get unique athletes
+athlete_ids <- track_model_data |>
+  distinct(stable_athlete_id)
+
+# Split athletes into 80% training and 20% testing
+athlete_split <- initial_split(
+  athlete_ids,
+  prop = 0.80
+)
+
+# Get the athlete IDs for each dataset
+train_ids <- training(athlete_split)
+test_ids <- testing(athlete_split)
+
+# Create training data
+track_train <- track_model_data |>
+  semi_join(train_ids, by = "stable_athlete_id")
+
+# Create testing data
+track_test <- track_model_data |>
+  semi_join(test_ids, by = "stable_athlete_id")
+
+# Check the number of rows and athletes
+tibble(
+  dataset = c("Training", "Testing"),
+  rows = c(nrow(track_train), nrow(track_test)),
+  athletes = c(
+    n_distinct(track_train$stable_athlete_id),
+    n_distinct(track_test$stable_athlete_id)
+  )
+)
+```
+
+Randomly assigns 80% of athletes to training and 20% to testing. Because an athlete may compete in multiple events, we keep all their observations in the same dataset. The percentage of rows may not be exactly 80/20 because athletes have different numbers of event comparisons!!
+
+# Create 5-fold cross-validation
+
+```{r}
+set.seed(6341)
+
+track_folds <- group_vfold_cv(
+  track_train,
+  group = stable_athlete_id,
+  v = 5
+)
+
+# Display the folds
+track_folds
+```
+
+This allows us to evaluate the model five times using different portions of the training data, while keeping all observations from the same athlete together.
+
+# linear regression bc outcome numerical
+
+```{r}
+library(tidymodels)
+
+# Baseline linear regression
+base_model <- linear_reg() |>
+  set_engine("lm")
+
+# Preprocessing recipe
+base_recipe <- recipe(
+  improvement_pct ~ school_name_clean +
+    event_distance_clean + gender +
+    first_time + n_seasons,
+  data = track_train
+) |>
+  step_string2factor(all_nominal_predictors()) |>
+  step_unknown(all_nominal_predictors()) |>
+  step_novel(all_nominal_predictors()) |>
+  step_dummy(all_nominal_predictors()) |>
+  step_zv(all_predictors())
+
+# Combine recipe and model
+base_workflow <- workflow() |>
+  add_recipe(base_recipe) |>
+  add_model(base_model)
+```
+
+```{r}
+# Four event groups
+groups <- c(
+  "Sprints",
+  "Middle Distance",
+  "Long Distance",
+  "Hurdles"
+)
+
+# Store results
+base_results <- tibble()
+
+for (g in groups) {
+
+  # Select one event group
+  train_g <- track_train |>
+    filter(training_group == g)
+
+  test_g <- track_test |>
+    filter(training_group == g)
+
+  # Fit baseline model
+  fit_g <- fit(base_workflow, data = train_g)
+
+  # Predict training data
+  train_pred <- predict(fit_g, train_g) |>
+    bind_cols(train_g |> select(improvement_pct))
+
+  # Predict testing data
+  test_pred <- predict(fit_g, test_g) |>
+    bind_cols(test_g |> select(improvement_pct))
+
+  # Calculate RMSE
+  base_results <- bind_rows(
+    base_results,
+    tibble(
+      training_group = g,
+      train_RMSE = rmse(
+        train_pred,
+        truth = improvement_pct,
+        estimate = .pred
+      )$.estimate,
+      test_RMSE = rmse(
+        test_pred,
+        truth = improvement_pct,
+        estimate = .pred
+      )$.estimate
+    )
+  )
+}
+
+#show
+base_results |>
+  mutate(
+    train_RMSE = round(train_RMSE, 3),
+    test_RMSE = round(test_RMSE, 3)
+  )
+```
+
+ training_group  train_RMSE test_RMSE
+  <chr>                <dbl>     <dbl>
+1 Sprints               1.61      1.62
+2 Middle Distance       2.31      2.34
+3 Long Distance         2.37      2.37
+4 Hurdles               2.07      2.09
+
+For our baseline model, we used linear regression to predict athletes' percentage improvement based on their university, specific event, gender, starting performance, and number of recorded seasons.
+We built a separate model for each of our four event groups.
+Our testing errors ranged from 1.62 percentage points for Sprints to 2.37 percentage points for Long Distance.
+The training and testing results were very similar, which suggests our models perform consistently on new athletes and aren't showing obvious signs of overfitting.

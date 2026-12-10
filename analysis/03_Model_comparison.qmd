@@ -1,0 +1,941 @@
+---
+title: "STAT 6341 — Modeling"
+format: html
+embed-resources: true
+---
+
+# Set up
+
+```{r}
+library(tidyverse)
+library(tidymodels)
+library(lme4)
+library(glmnet)
+
+set.seed(6341)
+track_clean_final <- read_csv("~/Documents/Sports Analytics - 6341/TFRRS - Athelte Development/data/track_clean_finalV3.csv",show_col_types = FALSE)
+```
+
+# Modeling Dataset
+
+## Outcome Variable
+
+Athlete development is defined as the percentage improvement  from the first recorded season-best to the fastest recorded  season-best within the same university and event.
+
+$$
+\text{Improvement (\%)} =
+\frac{\text{First Time} - \text{Best Time}}
+{\text{First Time}} \times 100
+$$
+
+The unit of observation is one athlete-university-event combination.
+
+```{r}
+track_improvement <- track_clean_final |>
+  group_by(
+    stable_athlete_id,
+    school_name_clean,
+    event_distance_clean
+  ) |>
+  arrange(
+    season_year,
+    factor(season_type, levels = c("indoor", "outdoor")),
+    .by_group = TRUE
+  ) |>
+  summarise(
+    gender = first(gender),
+    event_code = first(event_code_clean),
+    training_group = first(training_group),
+    first_year = first(season_year),
+    last_year = last(season_year),
+    first_season = first(season_type),
+    first_time = first(season_best_seconds),
+    first_n_marks = first(n_marks),
+    best_time = min(season_best_seconds, na.rm = TRUE),
+    best_year = season_year[which.min(season_best_seconds)],
+    n_seasons = n_distinct(season_year, season_type),
+    .groups = "drop"
+  ) |>
+  filter(
+    n_seasons >= 2,
+    is.finite(first_time),
+    is.finite(best_time),
+    first_time > 0,
+    best_time > 0
+  ) |>
+  mutate(
+    improvement_pct = 
+      (first_time - best_time) / first_time * 100
+  )
+```
+
+## Inclusion and Exclusion Criteria
+
+- At least two recorded seasons.
+- Valid performance times.
+- At least two first-season marks for sprints and hurdles.
+- At least 50 unique athletes per event-gender combination.
+- At least 10 universities per event-gender combination.
+
+```{r}
+track_model_data <- track_improvement |>
+  filter(
+    training_group %in% c(
+      "Sprints", "Middle Distance",
+      "Long Distance", "Hurdles"
+    ),
+    !(training_group %in% c("Sprints", "Hurdles")) |
+      first_n_marks >= 2
+  ) |>
+  mutate(
+    event = factor(event_distance_clean),
+    event_gender = interaction(event, gender, drop = TRUE),
+    gender = factor(gender),
+    first_season = factor(first_season),
+    school_name_clean = factor(school_name_clean)
+  )
+
+# Identify sufficiently represented event-gender combinations
+eligible_events <- track_model_data |>
+  group_by(event, gender) |>
+  summarise(
+    athletes = n_distinct(stable_athlete_id),
+    universities = n_distinct(school_name_clean),
+    .groups = "drop"
+  ) |>
+  filter(
+    athletes >= 50,
+    universities >= 10
+  )
+
+# Exclude insufficiently represented combinations
+track_model_data <- track_model_data |>
+  semi_join(
+    eligible_events,
+    by = c("event", "gender")
+  ) |>
+  droplevels()
+```
+
+## Final Modeling Dataset
+
+```{r}
+track_model_data |>
+  summarise(
+    observations = n(),
+    athletes = n_distinct(stable_athlete_id),
+    universities = n_distinct(school_name_clean),
+    events = n_distinct(event),
+    mean_improvement = mean(improvement_pct),
+    median_improvement = median(improvement_pct)
+  )
+
+track_model_data |>
+  count(training_group)
+
+colSums(is.na(track_model_data))
+```
+
+## Repeated Observations
+
+```{r}
+athlete_counts <- track_model_data |>
+  count(stable_athlete_id, name = "n_observations")
+
+athlete_counts |>
+  summarise(
+    total_athletes = n(),
+    single_observation = sum(n_observations == 1),
+    repeated_observations = sum(n_observations > 1),
+    pct_repeated = mean(n_observations > 1) * 100,
+    max_observations = max(n_observations)
+  )
+
+ggplot(athlete_counts, aes(x = n_observations)) +
+  geom_bar(fill = "steelblue") +
+  labs(
+    title = "Repeated Observations per Athlete",
+    x = "Number of Observations",
+    y = "Number of Athletes"
+  ) +
+  theme_minimal()
+```
+
+# Validation Strategy
+
+## Athlete-Level Train/Test Split
+
+All observations belonging to the same athlete are assigned to either the training or testing dataset to prevent athlete leakage.
+
+```{r}
+set.seed(6341)
+
+track_split <- group_initial_split(
+  track_model_data,
+  group = stable_athlete_id,
+  prop = 0.80
+)
+
+track_train <- training(track_split)
+track_test <- testing(track_split)
+```
+
+```{r}
+bind_rows(
+  track_train |> mutate(dataset = "Training"),
+  track_test |> mutate(dataset = "Testing")
+) |>
+  group_by(dataset) |>
+  summarise(
+    observations = n(),
+    athletes = n_distinct(stable_athlete_id),
+    universities = n_distinct(school_name_clean),
+    .groups = "drop"
+  )
+```
+
+### Check for Athlete Leakage
+
+```{r}
+stopifnot(
+  length(intersect(
+    track_train$stable_athlete_id,
+    track_test$stable_athlete_id
+  )) == 0
+)
+```
+
+## Grouped Five-Fold Cross-Validation
+
+```{r}
+set.seed(6341)
+
+track_folds <- group_vfold_cv(
+  track_train,
+  group = stable_athlete_id,
+  v = 5
+)
+
+track_folds
+```
+
+### Check for Leakage Within Folds
+
+```{r}
+map_int(
+  track_folds$splits,
+  function(split) {
+    length(intersect(
+      analysis(split)$stable_athlete_id,
+      assessment(split)$stable_athlete_id
+    ))
+  }
+)
+```
+
+## Temporal Train/Test Split
+
+```{r}
+cutoff_year <- 2022
+
+temporal_train <- track_model_data |>
+  filter(last_year <= cutoff_year)
+
+temporal_test <- track_model_data |>
+  filter(
+    first_year > cutoff_year,
+    !stable_athlete_id %in% temporal_train$stable_athlete_id
+  )
+```
+
+```{r}
+bind_rows(
+  temporal_train |> mutate(dataset = "Temporal Training"),
+  temporal_test |> mutate(dataset = "Temporal Testing")
+) |>
+  group_by(dataset) |>
+  summarise(
+    observations = n(),
+    athletes = n_distinct(stable_athlete_id),
+    universities = n_distinct(school_name_clean),
+    earliest_year = min(first_year),
+    latest_year = max(last_year),
+    mean_seasons = mean(n_seasons),
+    .groups = "drop"
+  )
+```
+
+```{r}
+nrow(track_model_data) -
+  nrow(temporal_train) -
+  nrow(temporal_test)
+```
+
+### Visualize Temporal Split
+
+```{r}
+bind_rows(
+  temporal_train |> mutate(dataset = "Training"),
+  temporal_test |> mutate(dataset = "Testing")
+) |>
+  count(first_year, dataset) |>
+  ggplot(aes(
+    x = first_year,
+    y = n,
+    fill = dataset
+  )) +
+  geom_col(position = "dodge") +
+  scale_x_continuous(breaks = 2016:2026) +
+  labs(
+    title = "Temporal Train/Test Split",
+    x = "First Recorded Year",
+    y = "Number of Observations",
+    fill = "Dataset"
+  ) +
+  theme_minimal()
+```
+
+# Model Preparation
+
+## Evaluation Metrics
+
+```{r}
+evaluate_model <- function(actual, predicted) {
+  tibble(
+    RMSE = rmse_vec(actual, predicted),
+    MAE = mae_vec(actual, predicted),
+    R2 = rsq_trad_vec(actual, predicted)
+  )
+}
+```
+
+## Standardize Starting Performance
+
+- Starting times differ substantially across events and genders.
+- Starting performance is standardized within each event-gender combination using training data only.
+
+```{r}
+standardize_performance <- function(train, test) {
+
+  reference <- train |>
+    group_by(event, gender) |>
+    summarise(
+      mean_time = mean(first_time),
+      sd_time = sd(first_time),
+      .groups = "drop"
+    )
+
+  transform_data <- function(data) {
+    data |>
+      left_join(reference, by = c("event", "gender")) |>
+      mutate(
+        first_time_z = if_else(
+          !is.na(sd_time) & is.finite(sd_time) & sd_time > 0,
+          (first_time - mean_time) / sd_time,
+          0
+        )
+      )
+  }
+
+  list(
+    train = transform_data(train),
+    test = transform_data(test)
+  )
+}
+```
+
+## Starting Performance and Improvement Potential
+
+Starting time is standardized within event and gender using only the relevant training partition. Negative values indicate faster starting times. The outcome remains first-to-best percentage improvement.
+
+```{r}
+prepared_data <- standardize_performance(track_train, track_test)
+train_prepared <- prepared_data$train
+test_prepared <- prepared_data$test
+
+train_prepared |>
+  ggplot(aes(first_time_z, improvement_pct)) +
+  geom_point(alpha = 0.02) +
+  geom_smooth(method = "gam", formula = y ~ s(x, bs = "cs")) +
+  facet_grid(gender ~ training_group) +
+  labs(x = "Starting time (standard deviations; faster to slower)",
+       y = "Improvement (%)") +
+  theme_minimal()
+```
+
+```{r}
+train_prepared |>
+  group_by(event, gender) |>
+  mutate(performance_group = ntile(first_time, 5)) |>
+  ungroup() |>
+  group_by(training_group, gender, performance_group) |>
+  summarise(mean_improvement = mean(improvement_pct), .groups = "drop") |>
+  ggplot(aes(performance_group, mean_improvement, color = gender)) +
+  geom_line() + geom_point() + facet_wrap(~ training_group) +
+  scale_x_continuous(breaks = 1:5) +
+  labs(x = "Starting performance quintile (1 = fastest)",
+       y = "Mean improvement (%)") + theme_minimal()
+```
+
+# Model Specifications
+
+```{r}
+lm_spec <- linear_reg() |> set_engine("lm")
+
+fit_naive <- function(train, test) {
+  averages <- train |>
+    group_by(event, gender) |>
+    summarise(predicted = mean(improvement_pct), .groups = "drop")
+  test |> left_join(averages, by = c("event", "gender")) |>
+    mutate(predicted = coalesce(predicted, mean(train$improvement_pct))) |>
+    pull(predicted)
+}
+
+create_lm_workflow <- function(data, include_school = FALSE,
+                               nonlinear = FALSE) {
+
+  model_formula <- improvement_pct ~
+    event_gender + training_group + gender +
+    first_time_z + n_seasons + first_year + first_season
+
+  if (include_school) {
+    model_formula <- update(
+      model_formula, . ~ . + school_name_clean
+    )
+  }
+
+  rec <- recipe(model_formula, data = data) |>
+    step_novel(all_nominal_predictors()) |>
+    step_unknown(all_nominal_predictors())
+
+  if (nonlinear) {
+    rec <- rec |>
+      step_ns(first_time_z, deg_free = 4)
+  }
+
+  rec <- rec |>
+    step_dummy(all_nominal_predictors()) |>
+    step_zv(all_predictors()) |>
+    step_interact(
+      terms = ~ starts_with("first_time_z"):starts_with("training_group_") +
+        starts_with("first_time_z"):starts_with("gender_")
+    ) |>
+    step_zv(all_predictors()) |>
+    step_lincomb(all_numeric_predictors()) |>
+    step_center(all_numeric_predictors()) |>
+    step_lincomb(all_numeric_predictors())
+
+  workflow() |>
+    add_recipe(rec) |>
+    add_model(lm_spec)
+}
+
+fit_mixed_model <- function(data, nonlinear = FALSE) {
+
+  data <- droplevels(data)
+
+  f <- if (nonlinear) {
+
+    improvement_pct ~
+      event_gender +
+      n_seasons +
+      first_year +
+      first_season +
+      splines::ns(first_time_z, df = 4) +
+      (1 | stable_athlete_id) +
+      (1 | school_name_clean)
+
+  } else {
+
+    improvement_pct ~
+      event_gender +
+      n_seasons +
+      first_year +
+      first_season +
+      first_time_z +
+      (1 | stable_athlete_id) +
+      (1 | school_name_clean)
+  }
+
+  lmer(f, data = data, REML = FALSE)
+}
+```
+
+# Linear vs Nonlinear Starting Performance
+
+```{r}
+compare_forms <- function(folds) {
+  map_dfr(folds$splits, function(split) {
+    d <- standardize_performance(analysis(split), assessment(split))
+    map_dfr(c(FALSE, TRUE), function(nonlinear) {
+      fit_ref <- fit(create_lm_workflow(d$train, FALSE, nonlinear), data = d$train)
+      evaluate_model(d$test$improvement_pct, predict(fit_ref, d$test)$.pred) |>
+        mutate(nonlinear = nonlinear)
+    })
+  }) |> group_by(nonlinear) |>
+    summarise(CV_RMSE = mean(RMSE), CV_MAE = mean(MAE), .groups = "drop") |>
+    arrange(CV_RMSE)
+}
+functional_form_summary <- compare_forms(track_folds)
+functional_form_summary
+use_nonlinear <- functional_form_summary$nonlinear[1]
+```
+
+# M0-M3: Benchmark, Regression and Mixed Effects
+
+```{r}
+fit_core <- function(train, test, nonlinear) {
+  d <- standardize_performance(train, test)
+  m1 <- fit(create_lm_workflow(d$train, FALSE, nonlinear), data = d$train)
+  m2 <- fit(create_lm_workflow(d$train, TRUE, nonlinear), data = d$train)
+  m3 <- fit_mixed_model(d$train, nonlinear)
+  # For an unseen event-gender combination, use the naive fallback.
+  known <- as.character(d$test$event_gender) %in% as.character(d$train$event_gender)
+  p0 <- fit_naive(train, test)
+  p3 <- p0
+  if (any(known)) p3[known] <- predict(m3, newdata = d$test[known, ],
+    re.form = ~(1 | school_name_clean), allow.new.levels = TRUE)
+  predictions <- list(M0 = p0, M1 = predict(m1, d$test)$.pred,
+                      M2 = predict(m2, d$test)$.pred, M3 = p3)
+  predictions <- map(predictions, function(p) {p[!known] <- p0[!known]; p})
+  list(models = list(M1 = m1, M2 = m2, M3 = m3), predictions = predictions,
+       results = imap_dfr(predictions, function(p, name) {
+         evaluate_model(test$improvement_pct, p) |> mutate(model = name)
+       }))
+}
+core <- fit_core(track_train, track_test, use_nonlinear)
+fit_m1 <- core$models$M1
+fit_m2 <- core$models$M2
+fit_m3 <- core$models$M3
+core$results
+VarCorr(fit_m3)
+isSingular(fit_m3)
+```
+
+## Model Performance by Initial Performance Level
+
+```{r}
+performance_diagnostics <- test_prepared |>
+  mutate(
+    expected_improvement = core$predictions$M1,
+    residual = improvement_pct - expected_improvement
+  )
+
+performance_cutoffs <- track_train |>
+  group_by(event, gender) |>
+  summarise(
+    q20 = quantile(first_time, 0.20),
+    q40 = quantile(first_time, 0.40),
+    q60 = quantile(first_time, 0.60),
+    q80 = quantile(first_time, 0.80),
+    .groups = "drop"
+  )
+
+performance_diagnostics <- performance_diagnostics |>
+  left_join(
+    performance_cutoffs,
+    by = c("event", "gender")
+  ) |>
+  mutate(
+    performance_level = case_when(
+      first_time <= q20 ~ "1. Fastest 20%",
+      first_time <= q40 ~ "2. 20-40%",
+      first_time <= q60 ~ "3. 40-60%",
+      first_time <= q80 ~ "4. 60-80%",
+      first_time > q80 ~ "5. Slowest 20%"
+    )
+  )
+```
+
+## 1.2  Compare observed and expected improvement
+```{r}
+performance_evaluation <- performance_diagnostics |>
+  group_by(training_group, gender, performance_level) |>
+  summarise(
+    n = n(),
+    observed = mean(improvement_pct),
+    expected = mean(expected_improvement),
+    bias = mean(residual),
+    RMSE = sqrt(mean(residual^2)),
+    residual_sd = sd(residual),
+    .groups = "drop"
+  )
+
+performance_evaluation
+```
+
+## Visualize observed versus expected improvement
+
+```{r}
+performance_evaluation |>
+  pivot_longer(
+    cols = c(observed, expected),
+    names_to = "measure",
+    values_to = "improvement"
+  ) |>
+  ggplot(aes(
+    x = performance_level,
+    y = improvement,
+    color = measure,
+    group = measure
+  )) +
+  geom_line() +
+  geom_point(size = 2) +
+  facet_grid(gender ~ training_group) +
+  labs(
+    title = "Observed vs. Expected Improvement",
+    x = "Starting Performance Level",
+    y = "Mean Improvement (%)",
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    )
+  )
+```
+
+# Grouped Cross-Validation
+
+These CV results are model-selection estimates because the functional form was selected using the same folds. The athlete test set is held out.
+
+```{r}
+cv_summary <- map_dfr(track_folds$splits, function(split) {
+  fit_core(analysis(split), assessment(split), use_nonlinear)$results
+}) |> group_by(model) |>
+  summarise(CV_RMSE = mean(RMSE), CV_MAE = mean(MAE), .groups = "drop")
+cv_summary
+```
+
+# Temporal Evaluation
+
+Select the functional form again using only historical training data.
+
+```{r}
+set.seed(6341)
+temporal_folds <- group_vfold_cv(temporal_train, group = stable_athlete_id, v = 5)
+temporal_form <- compare_forms(temporal_folds)$nonlinear[1]
+temporal_core <- fit_core(temporal_train, temporal_test, temporal_form)
+temporal_results <- temporal_core$results
+temporal_results
+```
+
+- M1: Athlete characteristics substantially improve predictions compared to the naive benchmark.
+- M2: Including university identity slightly improves grouped CV performance but does not improve temporal RMSE.
+- M3: The mixed-effects model accounts for repeated observations but does not outperform the simpler regression models.
+- Generalizability: M1 performs well relative to the other models under both validation strategies.
+
+# M4: Event-Specific Lasso
+
+Fit separate models by event and gender. Tune the penalty using athlete-grouped cross-validation. University indicators are constructed from each training partition only; unseen universities receive zero for all university indicators (no estimated university-specific adjustment). Sparse event-gender groups use M1 predictions.
+
+```{r}
+lasso_grid <- 10^seq(0, -4, length.out = 20)
+
+# Build matching numeric matrices using training-only preprocessing.
+lasso_matrices <- function(train, test, nonlinear) {
+  schools <- sort(unique(as.character(train$school_name_clean)))
+  seasons <- sort(unique(as.character(train$first_season)))
+  indicators <- function(x, levels) {
+    m <- outer(as.character(x), levels, `==`) * 1
+    m[is.na(m)] <- 0
+    m
+  }
+  if (nonlinear) {
+    basis <- splines::ns(train$first_time, df = 4)
+    time_train <- basis
+    time_test <- predict(basis, test$first_time)
+  } else {
+    time_train <- matrix(train$first_time, ncol = 1)
+    time_test <- matrix(test$first_time, ncol = 1)
+  }
+  make_x <- function(d, time) {
+    cbind(time, n_seasons = d$n_seasons, first_year = d$first_year,
+          indicators(d$first_season, seasons),
+          indicators(d$school_name_clean, schools))
+  }
+  x <- make_x(train, time_train)
+  z <- make_x(test, time_test)
+  colnames(x) <- colnames(z) <- paste0("x", seq_len(ncol(x)))
+  stopifnot(all(is.finite(x)), all(is.finite(z)))
+  list(train = x, test = z, schools = schools, seasons = seasons,
+       basis = if (nonlinear) basis else NULL)
+}
+
+fit_event_lasso <- function(train, test, fallback, nonlinear) {
+  predictions <- fallback
+  models <- list()
+  used_lasso <- rep(FALSE, nrow(test))
+
+  for (key in unique(as.character(test$event_gender))) {
+    tr <- train |> filter(as.character(event_gender) == key)
+    idx <- which(as.character(test$event_gender) == key)
+    if (n_distinct(tr$stable_athlete_id) < 50) next
+
+    folds <- group_vfold_cv(tr, group = stable_athlete_id, v = 5)
+    cv_errors <- map_dfr(folds$splits, function(split) {
+      a <- analysis(split)
+      b <- assessment(split)
+      d <- lasso_matrices(a, b, nonlinear)
+      fit <- glmnet::glmnet(d$train, a$improvement_pct,
+                           alpha = 1, lambda = lasso_grid)
+      p <- predict(fit, newx = d$test, s = lasso_grid)
+      tibble(penalty = lasso_grid,
+             RMSE = sqrt(colMeans((p - b$improvement_pct)^2)))
+    })
+    best <- cv_errors |> group_by(penalty) |>
+      summarise(RMSE = mean(RMSE), .groups = "drop") |>
+      slice_min(RMSE, n = 1, with_ties = FALSE) |> pull(penalty)
+
+    d <- lasso_matrices(tr, test[idx, ], nonlinear)
+    final <- glmnet::glmnet(d$train, tr$improvement_pct,
+                            alpha = 1, lambda = lasso_grid)
+    p <- as.numeric(predict(final, newx = d$test, s = best))
+    stopifnot(all(is.finite(p)))
+    predictions[idx] <- p
+    used_lasso[idx] <- TRUE
+    models[[key]] <- list(model = final, penalty = best,
+                          schools = d$schools, seasons = d$seasons,
+                          basis = d$basis)
+  }
+  stopifnot(all(is.finite(predictions)))
+  list(models = models, predictions = predictions,
+       n_fallback = sum(!used_lasso),
+       results = evaluate_model(test$improvement_pct, predictions) |>
+         mutate(model = "M4"))
+}
+```
+
+```{r}
+set.seed(6341)
+lasso <- fit_event_lasso(track_train, track_test,
+                         core$predictions$M1, use_nonlinear)
+temporal_lasso <- fit_event_lasso(temporal_train, temporal_test,
+                                  temporal_core$predictions$M1, temporal_form)
+lasso$results
+temporal_lasso$results
+lasso$n_fallback
+temporal_lasso$n_fallback
+```
+
+# M5: Pretrained Lasso
+
+Following Lecture 15, fit a pooled Lasso and adapt it to event-gender groups using ptLasso. Use standardized starting performance, number of seasons, first year and first season. University indicators are omitted in this version to keep the pooled model compact and school-independent; M4 and M5 therefore differ in both predictors and training strategy. The event-gender group is not also included as a predictor. Tune using five athlete-grouped folds and a five-value alpha grid. Sparse or unseen groups retain M1 predictions. Preprocessing is estimated on the outer training partition; internal CV is a tuning estimate, not an independent evaluation.
+
+```{r}
+library(ptLasso)
+
+fit_pretrained_lasso <- function(train, test, fallback, folds) {
+  fold_id <- integer(nrow(train))
+  for (i in seq_along(folds$splits)) {
+    ids <- unique(assessment(folds$splits[[i]])$stable_athlete_id)
+    fold_id[train$stable_athlete_id %in% ids] <- i
+  }
+  stopifnot(all(fold_id > 0))
+  eligible <- train |>
+    mutate(fold_id = fold_id) |>
+    group_by(event_gender) |>
+    summarise(n_athletes = n_distinct(stable_athlete_id),
+              n_folds = n_distinct(fold_id), .groups = "drop") |>
+    filter(n_athletes >= 50, n_folds == 5) |>
+    pull(event_gender) |> as.character()
+  keep <- as.character(train$event_gender) %in% eligible
+  idx <- which(as.character(test$event_gender) %in% eligible)
+  tr <- train[keep, ]
+  te <- test[idx, ]
+  d <- standardize_performance(tr, te)
+  seasons <- sort(unique(as.character(tr$first_season)))
+  make_x <- function(dat) {
+    season_x <- outer(as.character(dat$first_season), seasons, `==`) * 1
+    colnames(season_x) <- paste0("season_", seq_along(seasons))
+    cbind(first_time_z = dat$first_time_z,
+          n_seasons = dat$n_seasons,
+          first_year = dat$first_year,
+          season_x)
+  }
+  x <- make_x(d$train)
+  z <- make_x(d$test)
+  varying <- apply(x, 2, sd) > 0
+  x <- x[, varying, drop = FALSE]
+  z <- z[, varying, drop = FALSE]
+  group_levels <- sort(unique(as.character(tr$event_gender)))
+  g <- match(as.character(tr$event_gender), group_levels)
+  gtest <- match(as.character(te$event_gender), group_levels)
+  stopifnot(all(is.finite(x)), all(is.finite(z)), !anyNA(gtest))
+  model <- cv.ptLasso(x = x, y = tr$improvement_pct,
+                     groups = g, family = "gaussian",
+                     use.case = "inputGroups", type.measure = "mse",
+                     nfolds = 5, foldid = fold_id[keep],
+                     alphalist = seq(0, 1, by = 0.25))
+  p <- predict(model, xtest = z, groupstest = gtest,
+               s = "lambda.min", alphatype = "fixed")
+  pred <- as.numeric(p$yhatpre)
+  stopifnot(length(pred) == length(idx), all(is.finite(pred)))
+  predictions <- fallback
+  predictions[idx] <- pred
+  list(model = model, predictions = predictions,
+       alpha = model$alphahat, n_fallback = nrow(test) - length(idx),
+       results = evaluate_model(test$improvement_pct, predictions) |>
+         mutate(model = "M5"))
+}
+
+set.seed(6341)
+pretrained <- fit_pretrained_lasso(track_train, track_test,
+                                  core$predictions$M1, track_folds)
+pretrained$results
+pretrained$alpha
+pretrained$n_fallback
+
+set.seed(6341)
+temporal_pretrained <- fit_pretrained_lasso(temporal_train, temporal_test,
+                                           temporal_core$predictions$M1,
+                                           temporal_folds)
+temporal_pretrained$results
+temporal_pretrained$alpha
+temporal_pretrained$n_fallback
+```
+
+# Model Comparison
+
+```{r}
+model_results <- bind_rows(core$results, lasso$results, pretrained$results) |>
+  left_join(cv_summary, by = "model") |>
+  left_join(bind_rows(temporal_results, temporal_lasso$results, temporal_pretrained$results) |>
+    select(model, Temporal_RMSE = RMSE), by = "model") |>
+  arrange(RMSE)
+knitr::kable(model_results, digits = 3)
+```
+
+M4 and M5 do not have outer CV metrics; their internal CV is used for tuning only. All test metrics use the same observations, including the fallback predictions for sparse groups.
+
+# Adjusted University Development
+
+Use cross-fitted predictions from the school-independent M1 reference. Positive residuals indicate greater improvement than expected, not causal coaching effects.
+
+```{r}
+set.seed(6341)
+benchmark_folds <- group_vfold_cv(track_model_data, group = stable_athlete_id, v = 5)
+benchmark_predictions <- map_dfr(benchmark_folds$splits, function(split) {
+  d <- standardize_performance(analysis(split), assessment(split))
+  ref <- fit(create_lm_workflow(d$train, FALSE, use_nonlinear), data = d$train)
+  d$test |> mutate(expected_improvement = predict(ref, d$test)$.pred,
+    adjusted_improvement = improvement_pct - expected_improvement)
+})
+
+# Resample athletes, retaining all their observations within each program.
+# Intervals are conditional on the cross-fitted reference predictions.
+cluster_ci <- function(data, B = 1000) {
+  clusters <- data |> group_by(stable_athlete_id) |>
+    summarise(total = sum(adjusted_improvement), count = n(), .groups = "drop")
+  k <- nrow(clusters)
+  draws <- replicate(B, {
+    idx <- sample.int(k, k, replace = TRUE)
+    sum(clusters$total[idx]) / sum(clusters$count[idx])
+  })
+  tibble(ci_lower = unname(quantile(draws, .025)),
+         ci_upper = unname(quantile(draws, .975)))
+}
+
+summarize_programs <- function(data, ..., min_athletes = 20) {
+  data |>
+    group_by(...) |>
+    filter(n_distinct(stable_athlete_id) >= min_athletes) |>
+    group_modify(function(.x, .y) {
+      bind_cols(
+        tibble(
+          n_athletes = n_distinct(.x$stable_athlete_id),
+          n_observations = nrow(.x),
+          observed = mean(.x$improvement_pct),
+          expected = mean(.x$expected_improvement),
+          adjusted = mean(.x$adjusted_improvement)
+        ),
+        cluster_ci(.x)
+      )
+    }) |>
+    ungroup() |>
+    arrange(desc(adjusted))
+}
+
+stopifnot(all(is.finite(
+  benchmark_predictions$adjusted_improvement
+)))
+
+set.seed(6341)
+
+# Training group: minimum 2 athletes
+university_results <- summarize_programs(
+  benchmark_predictions,
+  school_name_clean,
+  gender,
+  training_group,
+  min_athletes = 2
+)
+
+# Individual event: minimum 2 athletes
+university_event_results <- summarize_programs(
+  benchmark_predictions,
+  school_name_clean,
+  gender,
+  event,
+  min_athletes = 2
+)
+
+university_results
+```
+
+The 95% percentile bootstrap intervals resample athletes within each university and category, preserving repeated observations. They quantify sampling variability conditional on the reference predictions, not uncertainty from refitting the reference model. They are marginal intervals, not simultaneous ranking intervals.
+
+## Individual Event Coverage
+
+Individual event results require at least five unique athletes per
+university, gender, and event. Results based on fewer than 20 athletes
+should be interpreted cautiously due to greater sampling uncertainty.
+
+```{r}
+university_event_results |>
+  group_by(event, gender) |>
+  summarise(
+    n_universities = n_distinct(school_name_clean),
+    min_athletes = min(n_athletes),
+    median_athletes = median(n_athletes),
+    max_athletes = max(n_athletes),
+    .groups = "drop"
+  ) |>
+  print(n = Inf)
+```
+
+
+```{r}
+plot_data <- university_results |> filter(gender == "f", training_group == "Middle Distance")
+plot_data <- bind_rows(slice_max(plot_data, adjusted, n = 10, with_ties = FALSE),
+                       slice_min(plot_data, adjusted, n = 10, with_ties = FALSE)) |> distinct()
+plot_data |> mutate(label = paste0(school_name_clean, " (n=", n_athletes, ")")) |>
+  ggplot(aes(reorder(label, adjusted), adjusted, color = adjusted > 0)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), width = .2) +
+  geom_point(size = 2.5) + coord_flip() +
+  scale_color_manual(values = c("TRUE" = "#287D65", "FALSE" = "#B34B48"), guide = "none") +
+  labs(x = NULL, y = "Observed minus expected improvement (percentage points)",
+       title = "Women's middle-distance development",
+       subtitle = "Highest and lowest estimates with 95% athlete-bootstrap intervals") + theme_minimal()
+```
+
+# Export for Shiny
+
+```{r}
+dir.create("model_outputs", showWarnings = FALSE)
+write_csv(university_results, "model_outputs/university_results.csv")
+write_csv(university_event_results, "model_outputs/university_event_results.csv")
+write_csv(model_results, "model_outputs/model_comparison.csv")
+saveRDS(lasso$models, "model_outputs/event_lasso_models.rds")
+saveRDS(list(model = fit_m1, reference = track_train |>
+  group_by(event, gender) |> summarise(mean_time = mean(first_time), sd_time = sd(first_time), .groups = "drop")),
+  "model_outputs/reference_model.rds")
+sessionInfo()
+```
+
+# Limitations
+
+First-to-best improvement is nonnegative by construction and depends on recorded follow-up. Starting performance is mathematically related to the outcome, and regression to the mean may contribute to observed patterns. The analysis is retrospective, not a forecast of recruit development. University summaries are observation-weighted. Athlete-cluster bootstrap intervals are conditional on the reference predictions and do not account for model-fitting uncertainty or multiple comparisons. The 2022 cutoff, four spline degrees of freedom, and minimum group sizes are provisional choices. Collegiate records are not required for this empirical adjustment.

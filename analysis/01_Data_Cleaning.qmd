@@ -1,0 +1,1516 @@
+---
+title: "TFRRS Project - Data Cleaning"
+format: html
+embed-resources: true 
+---
+
+# Roadmap
+Every step is split into Investigate (looking at the data) and Fix (changing the data)!
+1 = Standardize `class_year` | `track_clean` 
+2 = Quick look at gender, season_type | `track_clean` 
+3 = Standardize school names, handle unattached athletes | `track_clean` 
+4 = Standardize event names and event codes | `track_clean` 
+5 = Check seasons, athletes, `event_metric` | `track_clean` 
+6 = Remove impossible performances | `track_clean` 
+7 = Check `n_marks` | `track_clean` 
+8 = Remove exact duplicates | `track_clean` 
+9  Fill missing class years | `track_clean` 
+10 = Check transfers and fix school mix-ups | `track_clean_corrected` 
+11 = Sort by school | `track_clean_corrected` 
+12 = Fix team IDs and gender errors | `track_clean_corrected` 
+13 = Combine hurdle events, create training groups | `track_clean_corrected` 
+14 = Keep the fastest time per athlete-season-event | `track_clean_corrected` 
+15 = Final checks 
+16 = Fix Race Distance Mistakes
+17 = Organize the final dataset 
+18 = Save the clean Datatset 
+
+# Setup and Data Import
+
+```{r import}
+library(tidyverse)
+## Define website
+task1_site <- "https://tf.tfrrs.org/lists/5602/2026_NCAA_Division_I_Outdoor_Qualifying_FINAL?gender=f"
+
+## Import full TFRRS dataset
+track_full_dataset <- read_csv(
+  "TFRRS - Athelte Development/data/d1_running_seasonbests_2016_2026.csv",
+  skip = 1)
+
+## Check dataset
+head(track_full_dataset)
+dim(track_full_dataset)
+
+## What variables do we work with?
+str(track_full_dataset)
+
+## Any NA's? (only class_year is missing data)
+colSums(is.na(track_full_dataset))
+```
+
+# Step 1: class_year
+
+## Investigate
+
+```{r class-year-investigate}
+## 0.72% missing - is there a trend?
+mean(is.na(track_full_dataset$class_year)) * 100
+
+## In particular years? -> no trend
+track_full_dataset |>
+  filter(is.na(class_year)) |>
+  count(season_year)
+
+## Which values exist?
+track_full_dataset |>
+  count(class_year, sort = TRUE) |>
+  print(n = Inf)
+```
+
+## Fix
+
+```{r class-year-fix}
+track_clean <- track_full_dataset |>
+  mutate(
+    class_year_clean = case_when(
+      class_year %in% c("FR-1", "Freshman", "FR", "Fr") ~ "FR",
+      class_year %in% c("SO-2", "Sophomore", "SO", "So") ~ "SO",
+      class_year %in% c("JR-3", "Junior", "JR", "Jr") ~ "JR",
+      class_year %in% c("SR-4", "Senior", "SR") ~ "SR",
+      class_year %in% c("RS/Una", "RS", "R") ~ "RS/Una",
+      class_year %in% c("18", "8") ~ NA_character_,
+      TRUE ~ NA_character_
+    )
+  )
+
+## Delete the old column
+track_clean <- track_clean |>
+  select(-class_year)
+```
+
+`class_year` is now cleaned. Missing values are filled later in Step 9.
+
+# Step 2: gender and season_type
+
+```{r gender-season-type-check}
+track_clean |>
+  count(gender, sort = TRUE) |>
+  print(n = Inf)
+## looks good
+
+track_clean |>
+  count(season_type, sort = TRUE) |>
+  print(n = Inf)
+## looks good
+```
+
+-   No cleaning needed for `gender` or `season_type`.
+-   `event_code` and `event_label` need cleaning (Step 4).
+-   Event codes: A = dash, B = meter or yards run, C = mile run, D = race walk, E = low hurdles, F = intermediate hurdles, G = high hurdles, H = steeplechase.
+-   Some `event_label` values do not make sense or seem to be from high school.
+
+# Step 3: School Names (`school_name` → `school_name_clean`)
+
+## 3a. Standardize names for the same university
+
+```{r school-names-fix}
+track_clean <- track_clean |>
+  mutate(
+    school_name_clean = case_when(
+
+      # Same university, different names/abbreviations
+      school_name %in% c("Sam Houston", "Sam Houston St.") ~ "Sam Houston",
+      school_name %in% c("UL-Monroe", "ULM") ~ "ULM",
+      school_name %in% c("Texas-Arlington", "UT-Arlington") ~ "UT-Arlington",
+      school_name %in% c("Albany", "Albany (NY)", "UAlbany") ~ "UAlbany",
+      school_name %in% c("FDU", "Fairleigh Dickinson") ~ "Fairleigh Dickinson",
+
+      school_name %in% c("Miami", "Miami (FL)", "Miami (Fla.)") ~ "Miami (FL)",
+      school_name %in% c("Boston U.", "Boston University") ~ "Boston University",
+
+      school_name %in% c("Mississippi", "Ole Miss") ~ "Ole Miss",
+      school_name %in% c("LIU", "LIU Brooklyn") ~ "LIU",
+      school_name %in% c("Miss State", "Mississippi St.") ~ "Mississippi State",
+      school_name %in% c("NC State", "North Carolina St.") ~ "NC State",
+
+      school_name %in% c("Oklahoma St.", "Oklahoma State") ~ "Oklahoma State",
+      school_name %in% c("William & Mary", "William and Mary") ~ "William & Mary",
+      school_name %in% c("UNC-Wilmington", "UNCW") ~ "UNCW",
+      school_name %in% c("SC State", "South Carolina St.") ~ "South Carolina State",
+      school_name %in% c("N. Carolina A&T", "N.C. A&T") ~ "North Carolina A&T",
+
+      school_name %in% c("Arkansas-Little Rock", "Little Rock") ~ "Little Rock",
+      school_name %in% c("Mid. Tenn. State", "Middle Tenn.", "Middle Tennessee") ~ "Middle Tennessee",
+      school_name %in% c("Louisiana", "UL-Lafayette") ~ "Louisiana",
+      school_name %in% c("Saint Joseph's University", "St. Joseph's (Pa.)") ~ "Saint Joseph's University",
+
+      school_name %in% c("Texas-Rio Grande Valley", "UT-Rio Grande Valley") ~ "UT-Rio Grande Valley",
+      school_name %in% c("App State", "Appalachian State") ~ "Appalachian State",
+      school_name %in% c("VMI", "Va. Military Institute") ~ "VMI",
+      school_name %in% c("ETSU", "East Tenn. St.") ~ "ETSU",
+      school_name %in% c("CSUN", "Cal St. Northridge") ~ "CSUN",
+      school_name %in% c("Northern Ariz.", "Northern Arizona") ~ "Northern Arizona",
+      school_name %in% c("Florida St.", "Florida State") ~ "Florida State",
+
+      school_name %in% c(
+        "Saint Francis",
+        "Saint Francis (Pa.)",
+        "Saint Francis University"
+      ) ~ "Saint Francis University",
+
+      school_name %in% c("Kansas City", "UMKC") ~ "Kansas City",
+      school_name %in% c("Loyola (IL)", "Loyola (Ill.)") ~ "Loyola (IL)",
+      school_name %in% c("Miami (OH)", "Miami (Ohio)") ~ "Miami (Ohio)",
+      school_name %in% c("Milwaukee", "Wis.-Milwaukee") ~ "Milwaukee",
+      school_name %in% c("Tennessee-Martin", "UT Martin") ~ "UT Martin",
+      school_name %in% c("SIU Edwardsville", "SIU-Edwardsville") ~ "SIU Edwardsville",
+
+      school_name %in% c("Kent St.", "Kent State") ~ "Kent State",
+      school_name %in% c("Detroit", "Detroit Mercy") ~ "Detroit Mercy",
+      school_name %in% c("CSU Bakersfield", "Cal St. Bakersfield") ~ "CSU Bakersfield",
+      school_name %in% c("CBU", "Cal Baptist") ~ "CBU",
+      school_name %in% c("Nicholls State", "Nicholls State University") ~ "Nicholls State",
+
+      school_name %in% c("Queens (N.C.)", "Queens (NC)") ~ "Queens (N.C.)",
+      school_name %in% c("Nebraska-Omaha", "Omaha") ~ "Omaha",
+      school_name %in% c("NJIT", "New Jersey Institute") ~ "NJIT",
+
+      # Actual university name changes
+      school_name %in% c("IPFW", "Purdue Fort Wayne") ~ "Purdue Fort Wayne",
+      school_name %in% c("IUPUI", "IU Indianapolis") ~ "IU Indianapolis",
+      school_name %in% c("Houston Baptist", "Houston Christian") ~ "Houston Christian",
+      school_name %in% c("Dixie State", "Utah Tech") ~ "Utah Tech",
+      school_name %in% c("TAMU-Commerce", "East Texas A&M") ~ "East Texas A&M",
+
+      # Everything else stays exactly as it was
+      TRUE ~ school_name
+    )
+  )
+```
+
+## 3b. Assign unattached/club performances to the athlete's school
+
+I looked at "unattached" athletes and checked which ones could be tied to a school.
+
+```{r school-unattached-fix}
+track_clean <- track_clean |>
+  mutate(
+    school_name_clean = case_when(
+
+      # Unattached/club performances while athlete was with the program
+      stable_athlete_id == "1b7faea0d355b051" ~ "Clemson",
+      stable_athlete_id == "22e767f2c7191d4e" ~ "Mississippi State",
+      stable_athlete_id == "24483e66f12a6d6b" ~ "Oklahoma",
+      stable_athlete_id == "2908f763e493431a" ~ "Michigan",
+      stable_athlete_id == "5f076f670f5f32f0" ~ "NC State",
+      stable_athlete_id == "6871e14ba2501fdb" ~ "North Florida",
+      stable_athlete_id == "da1361c28e85c633" ~ "Mississippi State",
+      stable_athlete_id == "e7f4c35327ec6001" ~ "UC Riverside",
+
+      # Otherwise use cleaned school name
+      TRUE ~ school_name_clean
+    )
+  )
+```
+
+## 3c. Remove athletes whose school could not be identified
+
+```{r school-unresolved-investigate}
+track_clean |>
+  filter(
+    stable_athlete_id %in% c(
+      "38acd267c5274459",
+      "5f663b67350fdfc9",
+      "a5ce7b251da9bca7"
+    )
+  ) |>
+  select(
+    stable_athlete_id,
+    gender,
+    school_name,
+    school_name_clean,
+    team_hnd,
+    season_year,
+    season_type,
+    event_label,
+    season_best_display,
+    class_year_clean
+  ) |>
+  arrange(stable_athlete_id, season_year, season_type) |>
+  print(n = Inf)
+```
+
+These three are not associated with anything, so they are deleted (6 rows).
+
+```{r school-unresolved-fix}
+track_clean <- track_clean |>
+  filter(
+    !stable_athlete_id %in% c(
+      "38acd267c5274459",
+      "5f663b67350fdfc9",
+      "a5ce7b251da9bca7"
+    )
+  )
+
+## Optional check of all school names
+# track_clean |>
+#   count(school_name_clean) |>
+#   arrange(school_name_clean) |>
+#   print(n = Inf)
+
+## Delete the old school_name column
+track_clean <- track_clean |>
+  select(-school_name)
+
+## Duplicate check
+sum(duplicated(track_clean))
+```
+
+Now there are 363 schools, and 6 rows were dropped.
+
+1.  School names were standardized so different abbreviations or historical names for the same university are one program.
+2.  Unattached or club performances were assigned to the athlete's university when the athlete's history clearly identified the program.
+3.  Athletes whose affiliation could not be identified were excluded.
+
+# Step 4: Events (`event_label`, `event_distance`, `event_code`)
+
+## Investigate
+
+```{r events-investigate}
+## Event codes and labels in the raw data
+track_full_dataset |>
+  count(event_code, event_label, sort = TRUE) |>
+  arrange(event_code, desc(n)) |>
+  print(n = Inf)
+
+## All event labels (a lot of weird/unusual events)
+track_full_dataset |>
+  count(event_label, sort = TRUE) |>
+  print(n = Inf)
+
+## Hurdle height differences (intermediate vs. high)
+track_full_dataset |>
+  count(gender, event_code, event_label, sort = TRUE) |>
+  filter(event_label %in% c(
+    "100m Intermediate Hurdles",
+    "100m High Hurdles",
+    "110m Intermediate Hurdles",
+    "110m High Hurdles"
+  )) |>
+  arrange(event_label, gender)
+
+## Events with distance and code
+track_clean |>
+  count(event_code, event_label, event_distance, sort = TRUE) |>
+  arrange(event_code, event_distance, event_label) |>
+  print(n = Inf)
+```
+
+## 4a. Combine "Dash" and "Run" into one event name
+
+```{r events-distance-fix}
+track_clean <- track_clean |>
+  mutate(
+    event_distance_clean = case_when(
+      event_distance == 55   & event_label == "55m Dash" ~ "55m",
+      event_distance == 60   & event_label == "60m Dash" ~ "60m",
+      event_distance == 100  & event_label %in% c("100m Dash", "100m Run") ~ "100m",
+      event_distance == 110  & event_label == "110m Dash" ~ "110m",
+      event_distance == 150  & event_label == "150m Dash" ~ "150m",
+      event_distance == 200  & event_label %in% c("200m Dash", "200m Run") ~ "200m",
+      event_distance == 300  & event_label %in% c("300m Dash", "300m Run") ~ "300m",
+      event_distance == 400  & event_label %in% c("400m Dash", "400m Run") ~ "400m",
+      event_distance == 500  & event_label %in% c("500m Dash", "500m Run") ~ "500m",
+      event_distance == 600  & event_label %in% c("600m Dash", "600m Run") ~ "600m",
+      event_distance == 800  & event_label %in% c("800m Dash", "800m Run") ~ "800m",
+      event_distance == 1000 & event_label %in% c("1,000m Dash", "1,000m Run") ~ "1000m",
+      event_distance == 1200 & event_label == "1,200m Run" ~ "1200m",
+      event_distance == 1500 & event_label %in% c("1,500m Dash", "1,500m Run") ~ "1500m",
+      event_distance == 1600 & event_label == "1,600m Run" ~ "1600m",
+      event_distance == 2000 & event_label == "2,000m Run" ~ "2000m",
+      event_distance == 2800 & event_label == "2,800m Run" ~ "2800m",
+      event_distance == 3000 & event_label == "3,000m Run" ~ "3000m",
+      event_distance == 4000 & event_label == "4,000m Run" ~ "4000m",
+      event_distance == 4600 & event_label == "4,600m Run" ~ "4600m",
+      event_distance == 4700 & event_label == "4,700m Run" ~ "4700m",
+      event_distance == 5000 & event_label == "5,000m Run" ~ "5000m",
+      event_distance == 5200 & event_label == "5,200m Run" ~ "5200m",
+      event_distance == 8000 & event_label == "8,000m Run" ~ "8000m",
+      event_distance == 9600 & event_label == "9,600m Run" ~ "9600m",
+      event_distance == 10000 & event_label == "10,000m Run" ~ "10000m",
+      event_distance == 20000 & event_label == "20,000m Run" ~ "20000m",
+
+      TRUE ~ event_label
+    )
+  )
+
+## Delete event label and distance
+track_clean <- track_clean |>
+  select(-event_distance, -event_label)
+```
+
+## 4b. Create the cleaned event code
+
+```{r events-code-fix}
+track_clean <- track_clean |>
+  mutate(
+    event_code_clean = case_when(
+
+      # Sprint: 55m - 600m
+      event_distance_clean %in% c(
+        "55m", "60m", "100m", "110m", "150m",
+        "200m", "300m", "400m", "500m", "600m",
+        "600 Yard Run"
+      ) ~ "A",
+
+      # Middle Distance: 800m - 1 Mile
+      event_distance_clean %in% c(
+        "800m", "1000m", "1200m", "1500m",
+        "1600m", "1 Mile Run"
+      ) ~ "B",
+
+      # Distance: over 1 Mile
+      event_distance_clean %in% c(
+        "2 Mile Run", "2000m", "2800m", "3000m",
+        "4000m", "4600m", "4700m", "5000m",
+        "5200m", "8000m", "9600m", "10000m",
+        "20000m"
+      ) ~ "C",
+
+      # Keep hurdle, steeplechase, race walk, etc. codes unchanged
+      TRUE ~ event_code
+    )
+  )
+
+## Check old vs. new code
+track_clean |>
+  distinct(event_distance_clean, event_code, event_code_clean) |>
+  arrange(event_code_clean, event_distance_clean) |>
+  print(n = Inf)
+
+## Delete the old event_code
+track_clean <- track_clean |>
+  select(-event_code)
+
+names(track_clean)
+sum(duplicated(track_clean))
+```
+
+# Step 5: Seasons, Athletes, and `event_metric`
+
+## 5a. season_year, season_type, class_year
+
+```{r season-checks}
+track_clean |>
+  count(season_year, season_type) |>
+  arrange(season_year, season_type) |>
+  print(n = Inf)
+
+track_clean |>
+  count(season_year, sort = FALSE)
+
+## Double-check class year
+track_clean |>
+  count(class_year_clean, sort = FALSE)
+```
+
+## 5b. stable_athlete_id
+
+```{r athlete-check}
+## 86,490 athletes
+track_clean |>
+  summarise(
+    rows = n(),
+    athletes = n_distinct(stable_athlete_id)
+  )
+```
+
+## 5c. event_metric (investigate, then delete)
+
+```{r metric-investigate}
+track_clean |>
+  count(event_metric, sort = TRUE) |>
+  print(n = Inf)
+
+## 1 = run in m/km, 0 = run in yards/miles
+track_clean |>
+  count(event_distance_clean, event_code_clean, event_metric) |>
+  arrange(event_distance_clean, event_metric) |>
+  print(n = Inf)
+
+## The 1 Mile Run is coded as both metric and non-metric. Why?
+track_clean |>
+  filter(event_distance_clean == "1 Mile Run") |>
+  count(season_year, event_metric) |>
+  arrange(season_year, event_metric) |>
+  print(n = Inf)
+## they show up every year
+
+## Are schools coded differently? -> NO
+track_clean |>
+  filter(
+    event_distance_clean == "1 Mile Run",
+    event_metric == 1
+  ) |>
+  count(school_name_clean, sort = TRUE) |>
+  print(n = Inf)
+
+## Do the times look normal? -> yes (choose to ignore)
+track_clean |>
+  filter(event_distance_clean == "1 Mile Run") |>
+  group_by(event_metric) |>
+  summarise(
+    n = n(),
+    min_time = min(season_best_seconds, na.rm = TRUE),
+    mean_time = mean(season_best_seconds, na.rm = TRUE),
+    median_time = median(season_best_seconds, na.rm = TRUE),
+    max_time = max(season_best_seconds, na.rm = TRUE)
+  )
+```
+
+Metric or not does not matter in track, so the column is deleted.
+
+```{r metric-fix}
+track_clean <- track_clean |>
+  select(-event_metric)
+```
+
+# Step 6: Impossible Performances (`season_best_seconds`)
+
+## Investigate
+
+```{r seconds-overview}
+## Look at season_best_seconds by event
+track_clean |>
+  group_by(event_code_clean, event_distance_clean) |>
+  summarise(
+    n = n(),
+    missing = sum(is.na(season_best_seconds)),
+    min = min(season_best_seconds, na.rm = TRUE),
+    median = median(season_best_seconds, na.rm = TRUE),
+    max = max(season_best_seconds, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  arrange(event_code_clean, event_distance_clean) |>
+  print(n = Inf)
+```
+
+-   **Sprints (A):** some numbers look odd, but that is normal. Some athletes fall or get hurt and walk through the line later.
+-   **Middle distance (B):** looks okay, but 800m and 1 Mile need a closer look.
+-   **C, D, E, F, G:** look reasonable. The 2,000m steeplechase needs a closer look.
+
+## 6a. 800m
+
+```{r check-800m}
+track_clean |>
+  filter(
+    event_distance_clean == "800m",
+    season_best_seconds > 300
+  ) |>
+  arrange(desc(season_best_seconds)) |>
+  select(
+    stable_athlete_id,
+    gender,
+    school_name_clean,
+    season_year,
+    season_type,
+    season_best_seconds,
+    season_best_display
+  ) |>
+  print(n = Inf)
+```
+
+This is shown as 156:00.00 (9,360 seconds). I assume it should be 1:56, which is not possible for an 800m indoor, so it is deleted.
+
+```{r fix-800m}
+track_clean <- track_clean |>
+  filter(
+    !(stable_athlete_id == "f131a364410e9fae" &
+      season_year == 2020 &
+      season_type == "indoor" &
+      event_distance_clean == "800m")
+  )
+```
+
+One entry removed.
+
+## 6b. 1 Mile
+
+```{r check-mile}
+track_clean |>
+  filter(
+    event_distance_clean == "1 Mile Run",
+    season_best_seconds > 500
+  ) |>
+  arrange(desc(season_best_seconds)) |>
+  select(
+    stable_athlete_id,
+    gender,
+    school_name_clean,
+    season_year,
+    season_type,
+    season_best_seconds,
+    season_best_display
+  ) |>
+  print(n = Inf)
+```
+
+This entry seems correct. The person appears to be a pole vaulter. No change.
+
+## 6c. 2,000m Steeplechase
+
+```{r check-steeple}
+track_clean |>
+  filter(
+    event_distance_clean == "2,000m Steeplechase",
+    season_best_seconds < 200
+  ) |>
+  arrange(desc(season_best_seconds)) |>
+  select(
+    stable_athlete_id,
+    gender,
+    school_name_clean,
+    season_year,
+    season_type,
+    season_best_seconds,
+    season_best_display
+  ) |>
+  print(n = Inf)
+```
+
+This is not possible, so it is deleted.
+
+```{r fix-steeple}
+track_clean <- track_clean |>
+  filter(
+    !(stable_athlete_id == "b71d9ef5424c4cf7" &
+      season_year == 2023 &
+      season_type == "outdoor" &
+      event_distance_clean == "2,000m Steeplechase")
+  )
+```
+
+Another row removed.
+
+# Step 7: `n_marks`
+
+```{r nmarks-check}
+track_clean |>
+  count(n_marks) |>
+  arrange(n_marks) |>
+  print(n = Inf)
+```
+
+```{r nmarks-high}
+## Check the highest values (21-23)
+track_clean |>
+  filter(n_marks > 20) |>
+  select(
+    stable_athlete_id,
+    gender,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean,
+    season_best_display,
+    n_marks
+  ) |>
+  arrange(desc(n_marks)) |>
+  print(n = Inf, width = Inf)
+```
+
+All are sprinters, so this is very possible. They compete almost every weekend, and one meet can have prelims, semifinals, and finals. No change.
+
+# Step 8: Exact Duplicates
+
+There were none in the original data. After combining Dash and Run labels, 12 duplicates appeared.
+
+```{r duplicates-investigate}
+sum(duplicated(track_clean))
+
+## Example athlete in the raw data
+track_full_dataset |>
+  filter(
+    stable_athlete_id == "03accc75aede5faa",
+    season_year == 2024,
+    season_type == "indoor"
+  ) |>
+  select(
+    stable_athlete_id,
+    school_name,
+    event_code,
+    event_label,
+    event_distance,
+    event_metric,
+    season_best_seconds,
+    season_best_display,
+    n_marks
+  ) |>
+  print(n = Inf, width = Inf)
+```
+
+```{r duplicates-fix}
+## Standardizing event names turned 12 differently labeled records into
+## exact duplicates. Keep one copy of each.
+track_clean <- track_clean |>
+  distinct()
+
+## Check
+sum(duplicated(track_clean))
+
+## NA check
+colSums(is.na(track_clean))
+```
+
+# Step 9: Fill Missing `class_year_clean`
+
+## Investigate
+
+```{r class-fill-investigate}
+## Athletes with an NA class year, and do they have a known class elsewhere?
+track_clean |>
+  group_by(stable_athlete_id) |>
+  summarise(
+    has_NA = any(is.na(class_year_clean)),
+    has_known_class = any(!is.na(class_year_clean))
+  ) |>
+  filter(has_NA) |>
+  count(has_known_class)
+## 3,884 have a known class
+
+## Small sample
+track_clean |>
+  group_by(stable_athlete_id) |>
+  filter(
+    any(is.na(class_year_clean)),
+    any(!is.na(class_year_clean))
+  ) |>
+  select(
+    stable_athlete_id,
+    season_year,
+    season_type,
+    class_year_clean,
+    school_name_clean
+  ) |>
+  distinct() |>
+  arrange(stable_athlete_id, season_year, season_type) |>
+  ungroup() |>
+  print(n = 30)
+```
+
+## Fix
+
+Pattern: same athlete, same year, same season. Fill the NA with the one known class year from the other rows.
+
+```{r class-fill-fix}
+track_clean <- track_clean |>
+  group_by(stable_athlete_id, season_year, season_type) |>
+  mutate(
+    class_year_clean = if_else(
+      is.na(class_year_clean) &
+        n_distinct(class_year_clean, na.rm = TRUE) == 1,
+      first(na.omit(class_year_clean)),
+      class_year_clean
+    )
+  ) |>
+  ungroup()
+
+## Check
+track_clean |>
+  group_by(stable_athlete_id) |>
+  summarise(
+    has_NA = any(is.na(class_year_clean)),
+    has_known_class = any(!is.na(class_year_clean))
+  ) |>
+  filter(has_NA) |>
+  count(has_known_class)
+```
+
+Missing class-year values were filled only when another observation for the same athlete, season year, and season type contained one unambiguous known class year. Missing values were kept when a class year could not be determined reliably.
+
+There are 1,349 unique athletes with NAs (2,066 NAs in total), only 1.56% of all athletes.
+
+## Summary of the dataset so far
+
+```{r summary-before-corrections}
+## Total athletes
+track_clean |>
+  summarise(total_athletes = n_distinct(stable_athlete_id))
+
+## Final check
+dim(track_clean)
+names(track_clean)
+colSums(is.na(track_clean))
+sum(duplicated(track_clean))
+```
+
+The raw dataset contained 737,469 observations. After standardizing class years, school names, and event classifications; resolving identifiable school affiliations; removing records with unverifiable affiliations or clearly erroneous performance values; and removing duplicates created through event standardization, the cleaned dataset contained 737,449 observations representing 86,490 athletes. Remaining missing values were limited to class year when it could not be reliably determined.
+
+# Step 10: Transfers and School Mix-Ups
+
+## Investigate
+
+```{r transfers-investigate}
+## How many schools did each athlete compete for?
+transfer_check <- track_clean |>
+  group_by(stable_athlete_id) |>
+  summarise(
+    n_schools = n_distinct(school_name_clean),
+    .groups = "drop"
+  )
+
+transfer_check |>
+  summarise(
+    total_athletes = n(),
+    one_school = sum(n_schools == 1),
+    multiple_schools = sum(n_schools > 1),
+    pct_multiple_schools = round(mean(n_schools > 1) * 100, 2)
+  )
+```
+
+Only 1.87% of athletes competed for multiple universities.
+
+```{r overlapping-schools}
+## Athletes with 2+ schools in the SAME season (these should not exist)
+track_clean |>
+  group_by(stable_athlete_id, season_year, season_type) |>
+  summarise(
+    n_schools = n_distinct(school_name_clean),
+    .groups = "drop"
+  ) |>
+  filter(n_schools > 1) |>
+  summarise(
+    athletes_with_overlapping_schools = n_distinct(stable_athlete_id)
+  )
+
+## Look at those records
+track_clean |>
+  group_by(stable_athlete_id, season_year, season_type) |>
+  filter(n_distinct(school_name_clean) > 1) |>
+  ungroup() |>
+  select(
+    stable_athlete_id,
+    season_year,
+    season_type,
+    school_name_clean,
+    event_distance_clean
+  ) |>
+  arrange(stable_athlete_id, season_year, season_type) |>
+  print(n = Inf)
+
+## All records for the 5 athletes with overlapping schools
+track_clean |>
+  filter(stable_athlete_id %in% c(
+    "97f5670693f0911a",
+    "9d7321e4bdc60424",
+    "afc29d015f79d760",
+    "ed469326bc13113c",
+    "ef5548d2e07df8d5"
+  )) |>
+  select(
+    stable_athlete_id,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean,
+    season_best_display
+  ) |>
+  arrange(
+    stable_athlete_id,
+    season_year,
+    season_type,
+    school_name_clean
+  ) |>
+  print(n = Inf)  # use View() instead when working interactively
+```
+
+Findings for the 5 athletes:
+
+-   `97f5670693f0911a` was at Colorado and then Montana State, never UCLA. Both UCLA records are wrong and not her PBs, so delete them.
+-   `9d7321e4bdc60424`: the data is correct but does not make sense, so delete the Arkansas outdoor record.
+-   `afc29d015f79d760`: just coded wrong. The Arkansas 2019 indoor record should be Oklahoma.
+-   `ed469326bc13113c`: Michigan State should be Detroit Mercy (indoor 2019).
+-   `ef5548d2e07df8d5`: could not find the 2 times in any records or any transfer information, so delete them.
+
+## Fix
+
+This step creates `track_clean_corrected`, which is used for the rest of the file.
+
+```{r school-corrections}
+track_clean_corrected <- track_clean |>
+
+  # 1. Remove the incorrect UCLA records
+  filter(
+    !(stable_athlete_id == "97f5670693f0911a" &
+      school_name_clean == "UCLA" &
+      season_year == 2025 &
+      season_type == "indoor")
+  ) |>
+
+  # 2. Remove the incorrect Arkansas outdoor record
+  filter(
+    !(stable_athlete_id == "9d7321e4bdc60424" &
+      school_name_clean == "Arkansas" &
+      season_year == 2019 &
+      season_type == "outdoor" &
+      event_distance_clean == "110m High Hurdles" &
+      season_best_display == "14.97")
+  ) |>
+
+  # 3. Correct Arkansas to Oklahoma
+  mutate(
+    school_name_clean = if_else(
+      stable_athlete_id == "afc29d015f79d760" &
+        school_name_clean == "Arkansas" &
+        season_year == 2019 &
+        season_type == "indoor" &
+        event_distance_clean == "1 Mile Run" &
+        season_best_display == "4:19.89",
+      "Oklahoma",
+      school_name_clean
+    )
+  ) |>
+
+  # 4. Change Michigan State to Detroit Mercy
+  mutate(
+    school_name_clean = if_else(
+      stable_athlete_id == "ed469326bc13113c" &
+        school_name_clean == "Michigan State" &
+        season_year == 2019 &
+        season_type == "indoor" &
+        event_distance_clean == "5000m" &
+        season_best_display == "18:20.34",
+      "Detroit Mercy",
+      school_name_clean
+    )
+  ) |>
+
+  # 5. Delete the incorrect Colorado records
+  filter(
+    !(stable_athlete_id == "ef5548d2e07df8d5" &
+      school_name_clean == "Colorado" &
+      season_year == 2019 &
+      season_type == "indoor")
+  )
+```
+
+# Step 11: Sort the Dataset by School
+
+```{r sort-by-school}
+track_clean_corrected <- track_clean_corrected |>
+  arrange(
+    school_name_clean,
+    season_year,
+    season_type,
+    stable_athlete_id,
+    event_distance_clean
+  )
+
+# View(track_clean_corrected)  # use interactively
+```
+
+# Step 12: Team IDs (`team_hnd`) and Gender Errors
+
+## Investigate
+
+```{r team-hnd-investigate}
+## team_hnd values that map to more than one school or gender
+track_clean_corrected |>
+  group_by(team_hnd) |>
+  summarise(
+    n_schools = n_distinct(school_name_clean),
+    n_genders = n_distinct(gender),
+    .groups = "drop"
+  ) |>
+  filter(n_schools > 1 | n_genders > 1)
+
+## Problematic IDs - check!
+track_clean_corrected |>
+  filter(team_hnd %in% c(1153, 1206, 1222, 1402, 1562)) |>
+  group_by(team_hnd, school_name_clean, gender) |>
+  summarise(
+    n_athletes = n_distinct(stable_athlete_id),
+    n_records = n(),
+    .groups = "drop"
+  ) |>
+  arrange(team_hnd, school_name_clean, gender)
+
+## Correct team IDs for Oklahoma men and Detroit Mercy women
+track_clean_corrected |>
+  filter(
+    (school_name_clean == "Oklahoma" & gender == "m") |
+      (school_name_clean == "Detroit Mercy" & gender == "f")
+  ) |>
+  count(school_name_clean, gender, team_hnd, sort = TRUE)
+
+## Athletes with inconsistent team IDs, including events and times
+track_clean_corrected |>
+  filter(stable_athlete_id %in% c(
+    "feb1635752ea1c21",
+    "0d67b860c0f718c5",
+    "ba1dee954608fdf8",
+    "e89e88af0f7aa0d3"
+  )) |>
+  select(
+    stable_athlete_id,
+    gender,
+    team_hnd,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean,
+    season_best_display
+  ) |>
+  arrange(stable_athlete_id, season_year, season_type) |>
+  print(n = Inf, width = Inf)
+```
+
+Findings:
+
+-   **1153:** one university, but both male and female records use this ID. Athlete `feb1635752ea1c21` is a male at Stephen F. Austin, so change 1153 (female) to 1152 (male).
+-   **1222:** two different school names but only one gender. Left unchanged because a man associated with FIU ran unattached, which is correct.
+-   **1562:** both Utah State athletes are female but were labeled male (m), so fix their gender and team ID.
+
+## Fix
+
+```{r team-hnd-sfa}
+## Stephen F. Austin male athlete's team ID
+track_clean_corrected <- track_clean_corrected |>
+  mutate(
+    team_hnd = if_else(
+      stable_athlete_id == "feb1635752ea1c21" &
+        team_hnd == 1153,
+      1152,
+      team_hnd
+    )
+  )
+```
+
+```{r team-hnd-utah-state}
+## Gender and team ID for the two Utah State athletes
+track_clean_corrected <- track_clean_corrected |>
+  mutate(
+    gender = if_else(
+      stable_athlete_id %in% c(
+        "ba1dee954608fdf8",
+        "e89e88af0f7aa0d3"
+      ),
+      "f",
+      gender
+    ),
+
+    team_hnd = if_else(
+      stable_athlete_id %in% c(
+        "ba1dee954608fdf8",
+        "e89e88af0f7aa0d3"
+      ) & team_hnd == 1561,
+      1562,
+      team_hnd
+    )
+  )
+```
+
+## Check how much data each school has
+
+```{r school-summary}
+school_summary <- track_clean_corrected |>
+  group_by(school_name_clean) |>
+  summarise(
+    n_records = n(),
+    n_athletes = n_distinct(stable_athlete_id),
+    n_years = n_distinct(season_year),
+    n_multi_year_athletes = n_distinct(
+      stable_athlete_id[
+        stable_athlete_id %in%
+          stable_athlete_id[
+            duplicated(stable_athlete_id) |
+              duplicated(stable_athlete_id, fromLast = TRUE)
+          ]
+      ]
+    ),
+    .groups = "drop"
+  ) |>
+  arrange(n_records)
+
+print(school_summary, n = Inf)
+```
+
+# Step 13: Hurdles and Training Groups
+
+## Hurdle heights (reference)
+
+-   Men's 60m / 110m hurdles: 42 inches (1.067 m)
+-   Men's 400m hurdles: 36 inches (0.914 m)
+-   Women's 60m / 100m hurdles: 33 inches (0.840 m)
+-   Women's 400m hurdles: 30 inches (0.762 m)
+
+## 13a. Combine High / Intermediate / Low hurdles
+
+```{r hurdles-combine}
+## All unique hurdle event names and record counts
+track_clean_corrected |>
+  filter(grepl("hurdle", event_distance_clean, ignore.case = TRUE)) |>
+  count(event_distance_clean, sort = TRUE) |>
+  print(n = Inf)
+
+## Keep the original event names for reference, then remove
+## High, Intermediate, and Low from the hurdle names
+track_clean_corrected <- track_clean_corrected |>
+  mutate(
+    event_distance_original = event_distance_clean,
+    event_distance_clean = gsub(
+      " (High|Intermediate|Low) Hurdles",
+      " Hurdles",
+      event_distance_clean
+    )
+  )
+
+## Standardized hurdle events and record counts
+track_clean_corrected |>
+  filter(grepl("Hurdles", event_distance_clean)) |>
+  count(event_distance_clean, sort = TRUE) |>
+  print(n = Inf)
+```
+
+## 13b. Combine hurdle codes and create training groups
+
+```{r training-groups}
+## Combine all hurdle categories into one code (F)
+track_clean_corrected <- track_clean_corrected |>
+  mutate(
+    event_code_clean = if_else(
+      event_code_clean %in% c("E", "F", "G"),
+      "F",
+      event_code_clean
+    )
+  )
+
+## Create training groups
+track_clean_corrected <- track_clean_corrected |>
+  mutate(
+    training_group = case_when(
+      event_code_clean == "A" ~ "Sprints",
+      event_code_clean == "B" ~ "Middle Distance",
+      event_code_clean %in% c("C", "D", "H") ~ "Long Distance",
+      event_code_clean %in% c("E", "F", "G") ~ "Hurdles",
+      TRUE ~ "Other"
+    )
+  )
+
+## Records by training group
+track_clean_corrected |>
+  count(training_group, sort = TRUE)
+```
+
+# Step 14: Keep Only the Fastest Time (Seasonal Best)
+
+Same athlete, school, year, season, and event can have different times.
+
+## Investigate
+
+```{r pb-investigate}
+duplicate_check <- track_clean_corrected |>
+  group_by(
+    stable_athlete_id,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean
+  ) |>
+  filter(n_distinct(season_best_seconds, na.rm = TRUE) > 1) |>
+  summarise(
+    n_records = n(),
+    different_times = paste(
+      sort(unique(season_best_seconds[!is.na(season_best_seconds)])),
+      collapse = " vs "
+    ),
+    .groups = "drop"
+  )
+
+## 10 examples
+duplicate_check |>
+  slice_head(n = 10) |>
+  print(width = Inf)
+
+## How many combinations have different times? (23,168)
+nrow(duplicate_check)
+```
+
+## Fix
+
+```{r pb-fix}
+track_clean_corrected <- track_clean_corrected |>
+  group_by(
+    stable_athlete_id,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean
+  ) |>
+  slice_min(
+    order_by = season_best_seconds,
+    n = 1,
+    with_ties = FALSE,
+    na_rm = TRUE
+  ) |>
+  ungroup()
+```
+
+# Step 15: Final Checks
+
+```{r final-checks}
+## No duplicate athlete-school-year-season-event groups should remain
+track_clean_corrected |>
+  count(
+    stable_athlete_id,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean
+  ) |>
+  filter(n > 1)
+
+## Final number of rows
+nrow(track_clean_corrected)
+```
+
+# Step 16 = Fix Race Distance Mistakes
+
+## Investigate
+
+```{r}
+# List all unique events
+track_clean_corrected |>
+  count(event_distance_clean, sort = FALSE) |>
+  arrange(event_distance_clean) |>
+  print(n = Inf)
+```
+
+- Problem 1 = 110m wihtout hurdes does not exist 
+- Problem 2 = 1m and 1Yard Race Walk seem to allbe 1 Mile Race Walk
+- Problem 3 = delete orginal
+
+```{r}
+track_clean_corrected |>
+  filter(event_distance_clean == "110m") |>
+  select(
+    stable_athlete_id,
+    gender,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean,
+    season_best_seconds,
+    season_best_display
+  ) |>
+  arrange(season_best_seconds) |>
+  print(n = Inf, width = Inf)
+```
+
+## Fix
+
+- Change 1m and 1 Yard Race Walk to 1 Mile Race Walk.
+- Change the 11 incorrectly labeled female 110m races to 100m Hurdles.
+- Update the corresponding event code from A to F.
+- Update the corresponding training group from Sprints to Hurdles.
+- Remove the original event distance column.
+
+```{r}
+track_clean_corrected <- track_clean_corrected |>
+  mutate(
+    # Identify incorrectly labeled hurdle performances
+    fix_hurdles = event_distance_clean == "110m" &
+      gender == "f" &
+      season_year == 2021 &
+      season_type == "outdoor",
+
+    # Correct event distances
+    event_distance_clean = case_when(
+      event_distance_clean %in% c(
+        "1m Race Walk", "1 Yard Race Walk"
+      ) ~ "1 Mile Race Walk",
+      fix_hurdles ~ "100m Hurdles",
+      TRUE ~ event_distance_clean
+    ),
+
+    # Correct event codes
+    event_code_clean = if_else(
+      fix_hurdles, "F", event_code_clean
+    ),
+
+    # Correct training groups
+    training_group = if_else(
+      fix_hurdles, "Hurdles", training_group
+    )
+  ) |>
+  select(-fix_hurdles, -event_distance_original)
+```
+
+## Check
+
+```{r}
+# Check all event distances
+track_clean_corrected |>
+  count(event_distance_clean, sort = FALSE) |>
+  arrange(event_distance_clean) |>
+  print(n = Inf)
+
+# Check event codes and training groups for 100m Hurdles
+track_clean_corrected |>
+  filter(event_distance_clean == "100m Hurdles") |>
+  count(gender, event_code_clean, training_group)
+```
+
+Also needed to update the event_code as they chnaged from no hurdles to hurdles
+
+# Step 17 = Orgnaize the final dataset 
+
+## Investigate
+
+- Orgnaized by school, than per individual athelte, than per year with indoor befor eoutdoor, event type (Sprint,Distance, ect.), event lenght per type (100m before 200m, etc.), by event distances
+
+## Fix 
+
+```{r}
+# Organize the dataset
+track_clean_corrected <- track_clean_corrected |>
+  mutate(
+    event_distance_numeric = as.numeric(
+      gsub(",", "", sub("^([0-9,]+).*", "\\1", event_distance_clean))
+    )
+  ) |>
+  arrange(
+    school_name_clean,                    # 1. School (A-Z)
+    stable_athlete_id,                    # 2. Athlete
+    season_year,                          # 3. Year (oldest to newest)
+    factor(season_type, levels = c("indoor", "outdoor")), # 4. Indoor before outdoor
+    event_code_clean,                     # 5. Event code (A-Z)
+    event_distance_numeric,               # 6. Event distance (shortest to longest)
+    event_distance_clean                  # 7. Event name
+  ) |>
+  select(-event_distance_numeric)
+```
+
+Now we need to check for multiple season_bests again
+
+```{r}
+track_clean_corrected |>
+  group_by(
+    stable_athlete_id,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean
+  ) |>
+  filter(n() > 1) |>
+  ungroup() |>
+  select(
+    stable_athlete_id,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean,
+    event_code_clean,
+    season_best_seconds,
+    season_best_display
+  ) |>
+  arrange(
+    school_name_clean,
+    stable_athlete_id,
+    season_year,
+    season_type,
+    event_distance_clean,
+    season_best_seconds
+  ) |>
+  print(n = Inf, width = Inf)
+
+#keep the fastest time 
+# Remove duplicates and keep the fastest performance
+track_clean_corrected <- track_clean_corrected |>
+  group_by(
+    stable_athlete_id,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean
+  ) |>
+  slice_min(
+    order_by = season_best_seconds,
+    n = 1,
+    with_ties = FALSE
+  ) |>
+  ungroup()
+
+#checked and works!
+```
+
+```{r}
+track_clean_corrected |>
+  group_by(
+    stable_athlete_id,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean
+  ) |>
+  filter(n() > 1) |>
+  ungroup() |>
+  arrange(stable_athlete_id, season_year, season_best_seconds) |>
+  print(n = Inf, width = Inf)
+
+# Keep the fastest seasonal performance after event corrections
+track_clean_corrected <- track_clean_corrected |>
+  group_by(
+    stable_athlete_id,
+    school_name_clean,
+    season_year,
+    season_type,
+    event_distance_clean
+  ) |>
+  slice_min(
+    order_by = season_best_seconds,
+    n = 1,
+    with_ties = FALSE
+  ) |>
+  ungroup()
+```
+# Step 18 - final overview 
+```{r}
+track_clean_corrected |>
+  summarise(
+    observations = n(),
+    variables = ncol(track_clean_corrected),
+    athletes = n_distinct(stable_athlete_id),
+    universities = n_distinct(school_name_clean),
+    events = n_distinct(event_distance_clean),
+    training_groups = n_distinct(training_group),
+    first_year = min(season_year),
+    last_year = max(season_year)
+  )
+
+# gender distribution
+track_clean_corrected |>
+  group_by(gender) |>
+  summarise(
+    athletes = n_distinct(stable_athlete_id),
+    observations = n(),
+    universities = n_distinct(school_name_clean),
+    events = n_distinct(event_distance_clean),
+    .groups = "drop"
+  ) |>
+  mutate(
+    athlete_pct = round(athletes / sum(athletes) * 100, 2),
+    observation_pct = round(observations / sum(observations) * 100, 2)
+  )
+
+# university distribution
+track_clean_corrected |>
+  group_by(school_name_clean) |>
+  summarise(
+    athletes = n_distinct(stable_athlete_id),
+    female_athletes = n_distinct(stable_athlete_id[gender == "f"]),
+    male_athletes = n_distinct(stable_athlete_id[gender == "m"]),
+    observations = n(),
+    events = n_distinct(event_distance_clean),
+    .groups = "drop"
+  ) |>
+  arrange(desc(athletes)) |>
+  print(n = 20)
+
+#distribution by training group 
+track_clean_corrected |>
+  group_by(training_group) |>
+  summarise(
+    athletes = n_distinct(stable_athlete_id),
+    female_athletes = n_distinct(stable_athlete_id[gender == "f"]),
+    male_athletes = n_distinct(stable_athlete_id[gender == "m"]),
+    observations = n(),
+    universities = n_distinct(school_name_clean),
+    events = n_distinct(event_distance_clean),
+    .groups = "drop"
+  ) |>
+  mutate(
+    observation_pct = round(observations / sum(observations) * 100, 2)
+  ) |>
+  arrange(desc(observations))
+
+#distribution by indiivudal event 
+track_clean_corrected |>
+  group_by(training_group, event_distance_clean) |>
+  summarise(
+    athletes = n_distinct(stable_athlete_id),
+    female_athletes = n_distinct(stable_athlete_id[gender == "f"]),
+    male_athletes = n_distinct(stable_athlete_id[gender == "m"]),
+    observations = n(),
+    universities = n_distinct(school_name_clean),
+    .groups = "drop"
+  ) |>
+  arrange(training_group, desc(athletes)) |>
+  print(n = Inf)
+
+# distribution by year 
+track_clean_corrected |>
+  group_by(season_year) |>
+  summarise(
+    athletes = n_distinct(stable_athlete_id),
+    female_athletes = n_distinct(stable_athlete_id[gender == "f"]),
+    male_athletes = n_distinct(stable_athlete_id[gender == "m"]),
+    observations = n(),
+    universities = n_distinct(school_name_clean),
+    .groups = "drop"
+  )
+
+#distirbtion by season type 
+track_clean_corrected |>
+  group_by(season_type) |>
+  summarise(
+    athletes = n_distinct(stable_athlete_id),
+    observations = n(),
+    universities = n_distinct(school_name_clean),
+    events = n_distinct(event_distance_clean),
+    .groups = "drop"
+  )
+
+#distribution by class year 
+track_clean_corrected |>
+  group_by(class_year_clean) |>
+  summarise(
+    athletes = n_distinct(stable_athlete_id),
+    observations = n(),
+    .groups = "drop"
+  ) |>
+  mutate(
+    observation_pct = round(observations / sum(observations) * 100, 2)
+  )
+
+#number of recorded seasons per athelte 
+track_clean_corrected |>
+  group_by(stable_athlete_id) |>
+  summarise(
+    n_seasons = n_distinct(season_year, season_type),
+    .groups = "drop"
+  ) |>
+  count(n_seasons, name = "athletes") |>
+  mutate(
+    athlete_pct = round(athletes / sum(athletes) * 100, 2)
+  )
+
+# distribution by university, gender and training group
+track_clean_corrected |>
+  group_by(school_name_clean, gender, training_group) |>
+  summarise(
+    athletes = n_distinct(stable_athlete_id),
+    observations = n(),
+    events = n_distinct(event_distance_clean),
+    .groups = "drop"
+  ) |>
+  arrange(school_name_clean, gender, training_group) |>
+  print(n = 30)
+```
+Athletes with more than 10 recorded seasons were investigated and retained, as extended collegiate careers are plausible due to COVID-related eligibility extensions, redshirting, medical waivers, and other exceptional circumstances. No observations were excluded solely based on the number of recorded seasons.
+
+# Step 19 - Save the clean Datatset 
+
+```{r}
+write.csv(track_clean_corrected, "track_clean_finalV3.csv", row.names = FALSE) 
+```
