@@ -3,7 +3,7 @@
 
 **Leoni Mierswa | STAT 6341 | Final Project | December 2026**
 
-[**Live Shiny dashboard**](https://01a261de-7e4c-2037-752d-c0e2b8091279.share.connect.posit.cloud/) · **Recorded presentation:** *Add video link here before submission* · [TFRRS data source](https://tf.tfrrs.org/)
+[**Live Shiny dashboard**](https://01a261de-7e4c-2037-752d-c0e2b8091279.share.connect.posit.cloud/) · **Data Source:** (https://tf.tfrrs.org/)
 
 ## Project overview
 
