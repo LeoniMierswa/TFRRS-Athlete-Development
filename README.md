@@ -11,6 +11,11 @@ How fast an athlete runs does not necessarily tell us how much they have develop
 
 This project examines historical athlete improvement while accounting for starting performance, event, gender, recorded seasons and entry timing. The goal is to help NCAA Division I track and field coaches identify development strengths and benchmark their programs against other universities.
 
+## Final Presentation
+
+- [PowerPoint Presentation](Beyond_the_Stopwatch.pptx)
+- [YouTube Presentation Recording](https://youtu.be/zAvCWvy_koE)
+
 ## Interactive dashboard
 
 The [published Shiny app](https://01a261de-7e4c-2037-752d-c0e2b8091279.share.connect.posit.cloud/) answers three coaching questions:
