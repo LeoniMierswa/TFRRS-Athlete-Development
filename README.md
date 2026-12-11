@@ -119,7 +119,4 @@ NCSA College Recruiting. (2024, October 17). Best men's track and field colleges
 
 Preferred Recruit. (2026, November 16). Which college track programs develop athletes best? Track & Field Standards. https://trackandfieldstandards.com/guides/college-track-programs-that-develop-athletes-best.html
 
-Track & Field Results Reporting System. (n.d.). 2026–2027 NCAA Division I indoor list. Retrieved December 10, 2026, from https://tf.tfrrs.org/lists/5894/2026_2027_NCAA_Division_I_Indoor_List?gender=f
-<img width="3614" height="204" alt="image" src="https://github.com/user-attachments/assets/65769e57-5b5e-4433-9543-489b6397540c" />
-
 Track & Field Results Reporting System. (n.d.). *TFRRS*. https://tf.tfrrs.org/
